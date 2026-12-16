@@ -1,4 +1,4 @@
-// Facturación - Módulo de facturas y clientes para Pollero
+﻿// Facturación - Módulo de facturas y clientes para Pollero
 
 document.addEventListener('DOMContentLoaded', async () => {
     // Verificar sesión y permisos
@@ -30,8 +30,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const inputCliente = document.getElementById('inputCliente');
     const btnGuardarCliente = document.getElementById('btnGuardarCliente');
     const selectCliente = document.getElementById('facturaCliente');
-    const selectProveedor = document.getElementById('facturaProveedor');
-    const inputFecha = document.getElementById('facturaFecha');
     const spanTotal = document.getElementById('facturaTotal');
     const listaClientes = document.getElementById('listaClientes');
     const listaFacturas = document.getElementById('listaFacturas');
@@ -46,6 +44,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Selects de item
     const selectItemProducto = document.getElementById('itemProducto');
+    const selectItemProveedor = document.getElementById('itemProveedor');
+    const inputItemFecha = document.getElementById('itemFecha');
     const spanPesoDisp = document.getElementById('itemPesoDisponible');
     const spanBultosDisp = document.getElementById('itemBultosDisponibles');
     const spanItemSubtotal = document.getElementById('itemSubtotalEst');
@@ -479,6 +479,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function cargarProveedores() {
         try {
+            if (!selectItemProveedor) {
+                console.error('selectItemProveedor no encontrado en el DOM');
+                return;
+            }
             const { data, error } = await window.supabaseClient
                 .from('proveedores')
                 .select('proveedor')
@@ -486,12 +490,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (error) throw error;
 
-            selectProveedor.innerHTML = '<option value="">Seleccione un proveedor</option>';
-            (data || []).forEach(p => {
+            selectItemProveedor.innerHTML = '<option value="">Seleccione un proveedor</option>';
+            if (!data || data.length === 0) {
                 const opt = document.createElement('option');
-                opt.value = p.proveedor;
-                opt.textContent = p.proveedor;
-                selectProveedor.appendChild(opt);
+                opt.value = '';
+                opt.textContent = 'No hay proveedores registrados';
+                selectItemProveedor.appendChild(opt);
+                return;
+            }
+            data.forEach(p => {
+                const optItem = document.createElement('option');
+                optItem.value = p.proveedor;
+                optItem.textContent = p.proveedor;
+                selectItemProveedor.appendChild(optItem);
             });
         } catch (error) {
             console.error('Error cargando proveedores:', error);
@@ -502,8 +513,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ===== PRODUCTOS POR PROVEEDOR Y FECHA =====
 
     async function cargarInventarioParaFactura() {
-        const proveedor = selectProveedor.value;
-        const fecha = inputFecha.value;
+        // Usar proveedor/fecha del item (ahora son los únicos)
+        const proveedor = selectItemProveedor.value;
+        const fecha = inputItemFecha.value;
 
         // Preservar selección/valores actuales para no resetear el form al cambiar proveedor/fecha
         const productoPrevio = selectItemProducto.value;
@@ -648,11 +660,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    selectProveedor.addEventListener('change', () => {
-        cargarInventarioParaFactura();
-    });
-
-    inputFecha.addEventListener('change', cargarInventarioParaFactura);
+    selectItemProveedor.addEventListener('change', cargarInventarioParaFactura);
+    inputItemFecha.addEventListener('change', cargarInventarioParaFactura);
 
     // Toggle panel de clientes
     if (btnToggleClientes && clientesContenido) {
@@ -736,8 +745,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         const peso = parseFloat(inputPesoVender.value);
         const bultos = parseFloat(inputBultosVender.value);
         const precio = parseNumero(inputPrecio.value);
+        const proveedorItem = selectItemProveedor.value;
+        const fechaItem = inputItemFecha.value;
 
         if (!producto) { mostrarError('Seleccione un producto'); return; }
+        if (!proveedorItem) { mostrarError('Seleccione un proveedor'); return; }
+        if (!fechaItem) { mostrarError('Seleccione una fecha'); return; }
         if (!peso || peso <= 0) { mostrarError('Ingrese el peso a vender'); return; }
         if (!bultos || bultos <= 0) { mostrarError('Ingrese los bultos a vender'); return; }
         if (!precio || precio <= 0) { mostrarError('Ingrese el precio unitario'); return; }
@@ -753,7 +766,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             peso,
             bultos,
             precio,
-            subtotal
+            subtotal,
+            proveedor: proveedorItem,
+            fecha: fechaItem
         });
 
         // Descontar en tiempo real del disponible local
@@ -771,12 +786,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function limpiarItem() {
         selectItemProducto.selectedIndex = 0;
+        selectItemProveedor.selectedIndex = 0;
+        inputItemFecha.value = '';
         inputPesoVender.value = '';
         inputBultosVender.value = '';
         inputPrecio.value = '';
         if (spanItemSubtotal) spanItemSubtotal.textContent = '0.00';
+        spanPesoDisp.textContent = '-';
+        spanBultosDisp.textContent = '-';
         inputPesoVender.max = '';
         inputBultosVender.max = '';
+        inputPesoVender.style.borderColor = '';
+        inputBultosVender.style.borderColor = '';
         btnAgregarItem.disabled = true;
     }
 
@@ -795,7 +816,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <td class="text-center">${item.bultos.toFixed(2)}</td>
                 <td class="text-mono text-primary">${formatearMonedaCOP(item.precio)}</td>
                 <td class="text-mono text-primary">${formatearMonedaCOP(item.subtotal)}</td>
-                <td style="text-align:center"><button class="btn btn-danger btn-sm" onclick="removerItem(${idx})">×</button></td>
+                <td style="font-size:0.78rem;color:var(--text-secondary);line-height:1.3;">${escapeHtml(item.proveedor || '-')}<br><span style="opacity:.85;">${escapeHtml(item.fecha || '-')}</span></td>
+                <td style="text-align:center;vertical-align:middle;"><button class="btn btn-danger btn-sm" onclick="removerItem(${idx})">×</button></td>
             `;
             tbodyItems.appendChild(tr);
         });
@@ -826,19 +848,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 listaFacturas.innerHTML = `<p class="text-center" style="color:var(--text-secondary); padding:1rem;">No hay facturas registradas</p>`;
             } else {
                 let html = `<table class="table-wrap">
-                    <thead><tr><th>Fecha factura</th><th>Fecha lote</th><th>Proveedor</th><th>Cliente</th><th style="text-align:right">Total</th><th style="text-align:center">Acciones</th></tr></thead>
+                    <thead><tr><th>Fecha factura</th><th>Cliente</th><th style="text-align:right">Total</th><th style="text-align:center">Acciones</th></tr></thead>
                     <tbody>`;
                 data.forEach(f => {
-                    // created_at = fecha de creación de la factura; fecha = fecha del inventario (lote)
+                    // created_at = fecha de creación de la factura
                     const fechaFactura = f.created_at ? new Date(f.created_at).toLocaleDateString('es-CO') : '-';
-                    const fechaLote = f.fecha ? new Date(f.fecha + 'T00:00:00').toLocaleDateString('es-CO') : '-';
                     html += `<tr>
                         <td>${fechaFactura}</td>
-                        <td>${fechaLote}</td>
-                        <td>${escapeHtml(f.proveedor || '-')}</td>
                         <td>${escapeHtml(f.cliente || '-')}</td>
                         <td style="text-align:right" class="text-mono text-primary">${formatearMonedaCOP(parseFloat(f.total || 0))}</td>
                         <td style="text-align:center">
+                            <button class="btn btn-secondary btn-sm" onclick="verLoteFactura('${f.id}')" title="Ver lote" style="margin-right:0.25rem;">Lote</button>
                             <button class="btn btn-secondary btn-sm" onclick="verFactura('${f.id}')" title="Ver detalles">Ver</button>
                             <button class="btn btn-primary btn-sm" onclick="descargarFacturaPDF('${f.id}')" title="Descargar PDF" style="margin-left:0.25rem;">⬇ PDF</button>
                             <button class="btn btn-danger btn-sm" onclick="eliminarFactura('${f.id}')" style="margin-left:0.25rem;">Eliminar</button>
@@ -875,7 +895,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // Devolver stock al inventario
             if (factura) {
-                await devolverInventario(factura.proveedor, factura.fecha, factura.producto, factura.cantidad, factura.bultos);
+                const proveedores = Array.isArray(factura.proveedor) ? factura.proveedor : [factura.proveedor];
+                const fechas = Array.isArray(factura.fecha) ? factura.fecha : [factura.fecha];
+                const productos = Array.isArray(factura.producto) ? factura.producto : [factura.producto];
+                const cantidades = Array.isArray(factura.cantidad) ? factura.cantidad : [factura.cantidad];
+                const bultosArr = Array.isArray(factura.bultos) ? factura.bultos : [factura.bultos];
+                for (let i = 0; i < productos.length; i++) {
+                    await devolverInventario(proveedores[i], fechas[i], productos[i], cantidades[i], bultosArr[i]);
+                }
             }
 
             mostrarExito('Factura eliminada y stock devuelto al inventario');
@@ -887,24 +914,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     // Abrir modal nueva factura
-    btnNuevaFactura.addEventListener('click', () => {
+    btnNuevaFactura.addEventListener('click', async () => {
         items = [];
         renderItems();
         formFactura.reset();
-        // inputFecha se deja vacio tras reset
+        // se deja vacio tras reset
         selectCliente.value = '';
-        selectProveedor.value = '';
         if (selectPedido) selectPedido.value = '';
         const est = document.getElementById('pedidoEstadoFactura'); if (est) { est.style.display = 'none'; est.textContent = ''; }
         // El selector de pedido siempre inicia vacío (sin preselección)
         pedidoSeleccionado = null;
         selectItemProducto.innerHTML = '<option value="">Seleccione un producto</option>';
+        selectItemProveedor.innerHTML = '<option value="">Seleccione un proveedor</option>';
+        inputItemFecha.value = '';
         spanPesoDisp.textContent = '-';
         spanBultosDisp.textContent = '-';
         inputPesoVender.value = '';
         inputBultosVender.value = '';
         inputPrecio.value = '';
         btnAgregarItem.disabled = true;
+        await cargarProveedores();
         modalNuevaFactura.classList.add('show');
         document.body.style.overflow = 'hidden';
     });
@@ -922,28 +951,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     formFactura.addEventListener('submit', async (e) => {
         e.preventDefault();
         const cliente = selectCliente.value;
-        const fecha = inputFecha.value;
-        const proveedor = selectProveedor.value;
 
         if (!cliente) { mostrarError('Seleccione un cliente'); return; }
-        if (!fecha) { mostrarError('Seleccione una fecha'); return; }
-        if (!proveedor) { mostrarError('Seleccione un proveedor'); return; }
         if (items.length === 0) { mostrarError('Agregue al menos un item'); return; }
 
-        // Construir arrays JSONB para guardar
+        // Construir arrays JSONB para guardar (uno por item, con su propio proveedor y fecha)
         const productoArr = items.map(it => it.producto);
         const pesoArr = items.map(it => it.peso);
         const bultosArr = items.map(it => it.bultos);
         const precioArr = items.map(it => it.precio);
         const cantidadArr = items.map(it => it.peso); // cantidad = peso vendido
+        const proveedorArr = items.map(it => it.proveedor);
+        const fechaArr = items.map(it => it.fecha);
         const total = items.reduce((acc, it) => acc + it.subtotal, 0);
 
         try {
-            // Restar del inventario real en Supabase antes de registrar la factura
-            await descontarInventario(proveedor, fecha, items);
+            // Restar del inventario real por cada par proveedor/fecha de cada item
+            await descontarInventario(items);
 
             const { error } = await window.registrarFactura({
-                cliente, fecha, proveedor,
+                cliente, fecha: fechaArr, proveedor: proveedorArr,
                 producto: productoArr,
                 precio: precioArr,
                 cantidad: cantidadArr,
@@ -995,102 +1022,56 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
-    // Restar peso, cantidad y bultos del inventario de Supabase por producto, proveedor y fecha
-    async function descontarInventario(proveedor, fecha, itemsFactura) {
-        const { data, error } = await window.supabaseClient
-            .from('inventario')
-            .select('id, producto, peso, cantidad, bultos')
-            .eq('proveedor', proveedor)
-            .eq('fecha', fecha);
-
-        if (error) throw error;
-        if (!data || data.length === 0) {
-            throw new Error('No hay inventario para el proveedor y la fecha seleccionados');
-        }
-
+    // Restar peso, cantidad y bultos del inventario de Supabase por producto, proveedor y fecha de cada item
+    async function descontarInventario(itemsFactura) {
+        // Agrupar items por proveedor+fecha para consultar inventario una vez por par
+        const grupos = {};
         for (const item of itemsFactura) {
-            let pesoRestante = parseFloat(item.peso) || 0;
-            let bultosRestante = parseFloat(item.bultos) || 0;
-
-            for (const fila of data) {
-                if (pesoRestante <= 0 && bultosRestante <= 0) break;
-
-                const prods = parseJSONB(fila.producto);
-                const idxProd = prods.indexOf(item.producto);
-                if (idxProd === -1) continue;
-
-                const pesos = parseJSONB(fila.peso);
-                const cantidades = parseJSONB(fila.cantidad);
-                const bultosArr = parseJSONB(fila.bultos);
-
-                const pesoDisponible = parseFloat(pesos[idxProd]) || 0;
-                const bultosDisponibles = parseFloat(bultosArr[idxProd]) || 0;
-
-                const pesoADescontar = parseFloat(pesoRestante) || 0;
-                const bultosADescontar = parseFloat(bultosRestante) || 0;
-
-                const nuevosPesos = [...pesos];
-                const nuevosCantidades = [...cantidades];
-                const nuevosBultos = [...bultosArr];
-
-                nuevosPesos[idxProd] = parseFloat((pesoDisponible - pesoADescontar).toFixed(2));
-                nuevosBultos[idxProd] = parseFloat((bultosDisponibles - bultosADescontar).toFixed(2));
-
-                const { error: updError } = await window.supabaseClient
-                    .from('inventario')
-                    .update({
-                        peso: nuevosPesos,
-                        bultos: nuevosBultos
-                    })
-                    .eq('id', fila.id);
-
-                if (updError) throw updError;
-
-                fila.peso = nuevosPesos;
-                fila.bultos = nuevosBultos;
-
-                pesoRestante = parseFloat((pesoRestante - pesoADescontar).toFixed(2));
-                bultosRestante = parseFloat((bultosRestante - bultosADescontar).toFixed(2));
-            }
+            const clave = item.proveedor + '|' + item.fecha;
+            if (!grupos[clave]) grupos[clave] = { proveedor: item.proveedor, fecha: item.fecha, items: [] };
+            grupos[clave].items.push(item);
         }
-    }
 
-    // Devolver stock al inventario al eliminar una factura
-    async function devolverInventario(proveedor, fecha, productos, cantidades, bultos) {
-        try {
+        for (const clave of Object.keys(grupos)) {
+            const grupo = grupos[clave];
             const { data, error } = await window.supabaseClient
                 .from('inventario')
                 .select('id, producto, peso, cantidad, bultos')
-                .eq('proveedor', proveedor)
-                .eq('fecha', fecha);
+                .eq('proveedor', grupo.proveedor)
+                .eq('fecha', grupo.fecha);
 
             if (error) throw error;
-            if (!data || data.length === 0) return;
+            if (!data || data.length === 0) {
+                throw new Error(`No hay inventario para ${grupo.proveedor} del ${grupo.fecha}`);
+            }
 
-            const prodsArr = Array.isArray(productos) ? productos : [productos];
-            const cantArr = Array.isArray(cantidades) ? cantidades : [cantidades];
-            const bultosArr = Array.isArray(bultos) ? bultos : [bultos];
-
-            for (let i = 0; i < prodsArr.length; i++) {
-                const producto = prodsArr[i];
-                const cantidad = parseFloat(cantArr[i] || 0);
-                const bultosItem = parseFloat(bultosArr[i] || 0);
-                if (!producto || (cantidad <= 0 && bultosItem <= 0)) continue;
+            for (const item of grupo.items) {
+                let pesoRestante = parseFloat(item.peso) || 0;
+                let bultosRestante = parseFloat(item.bultos) || 0;
 
                 for (const fila of data) {
-                    const filaProds = parseJSONB(fila.producto);
-                    const idxProd = filaProds.indexOf(producto);
+                    if (pesoRestante <= 0 && bultosRestante <= 0) break;
+
+                    const prods = parseJSONB(fila.producto);
+                    const idxProd = prods.indexOf(item.producto);
                     if (idxProd === -1) continue;
 
                     const pesos = parseJSONB(fila.peso);
-                    const cantidadesArr = parseJSONB(fila.cantidad);
-                    const bultosArrFila = parseJSONB(fila.bultos);
+                    const cantidades = parseJSONB(fila.cantidad);
+                    const bultosArr = parseJSONB(fila.bultos);
+
+                    const pesoDisponible = parseFloat(pesos[idxProd]) || 0;
+                    const bultosDisponibles = parseFloat(bultosArr[idxProd]) || 0;
+
+                    const pesoADescontar = parseFloat(pesoRestante) || 0;
+                    const bultosADescontar = parseFloat(bultosRestante) || 0;
 
                     const nuevosPesos = [...pesos];
-                    const nuevosBultos = [...bultosArrFila];
+                    const nuevosCantidades = [...cantidades];
+                    const nuevosBultos = [...bultosArr];
 
-                    nuevosPesos[idxProd] = parseFloat((parseFloat(pesos[idxProd] || 0) + cantidad).toFixed(2));
-                    nuevosBultos[idxProd] = parseFloat((parseFloat(bultosArrFila[idxProd] || 0) + bultosItem).toFixed(2));
+                    nuevosPesos[idxProd] = parseFloat((pesoDisponible - pesoADescontar).toFixed(2));
+                    nuevosBultos[idxProd] = parseFloat((bultosDisponibles - bultosADescontar).toFixed(2));
 
                     const { error: updError } = await window.supabaseClient
                         .from('inventario')
@@ -1101,10 +1082,58 @@ document.addEventListener('DOMContentLoaded', async () => {
                         .eq('id', fila.id);
 
                     if (updError) throw updError;
+
                     fila.peso = nuevosPesos;
                     fila.bultos = nuevosBultos;
-                    break;
+
+                    pesoRestante = parseFloat((pesoRestante - pesoADescontar).toFixed(2));
+                    bultosRestante = parseFloat((bultosRestante - bultosADescontar).toFixed(2));
                 }
+            }
+        }
+    }
+
+    // Devolver stock al inventario al eliminar una factura (un producto por llamada)
+    async function devolverInventario(proveedor, fecha, producto, cantidad, bultosItem) {
+        try {
+            if (!producto) return;
+            const cant = parseFloat(cantidad || 0);
+            const bultos = parseFloat(bultosItem || 0);
+            if (cant <= 0 && bultos <= 0) return;
+
+            const { data, error } = await window.supabaseClient
+                .from('inventario')
+                .select('id, producto, peso, bultos')
+                .eq('proveedor', proveedor)
+                .eq('fecha', fecha);
+
+            if (error) throw error;
+            if (!data || data.length === 0) return;
+
+            for (const fila of data) {
+                const filaProds = parseJSONB(fila.producto);
+                const idxProd = filaProds.indexOf(producto);
+                if (idxProd === -1) continue;
+
+                const pesos = parseJSONB(fila.peso);
+                const bultosArrFila = parseJSONB(fila.bultos);
+
+                const nuevosPesos = [...pesos];
+                const nuevosBultos = [...bultosArrFila];
+
+                nuevosPesos[idxProd] = parseFloat((parseFloat(pesos[idxProd] || 0) + cant).toFixed(2));
+                nuevosBultos[idxProd] = parseFloat((parseFloat(bultosArrFila[idxProd] || 0) + bultos).toFixed(2));
+
+                const { error: updError } = await window.supabaseClient
+                    .from('inventario')
+                    .update({
+                        peso: nuevosPesos,
+                        bultos: nuevosBultos
+                    })
+                    .eq('id', fila.id);
+
+                if (updError) throw updError;
+                break;
             }
         } catch (error) {
             console.error('Error devolviendo inventario:', error);
@@ -1127,6 +1156,73 @@ document.addEventListener('DOMContentLoaded', async () => {
     await cargarProveedores();
     await cargarFacturas();
     await cargarPedidos();
+
+    // ===== MODAL LOTE =====
+    const modalLote = document.getElementById('modalLote');
+    const btnCerrarLote = document.getElementById('btnCerrarLote');
+    const btnCerrarModalLote = document.getElementById('cerrarModalLote');
+    const detalleLoteContenido = document.getElementById('detalleLoteContenido');
+
+    window.verLoteFactura = async function(id) {
+        try {
+            const { data: factura, error } = await window.supabaseClient
+                .from('facturas')
+                .select('id, producto, fecha, proveedor')
+                .eq('id', id)
+                .single();
+
+            if (error) throw error;
+            if (!factura) { mostrarError('Factura no encontrada'); return; }
+
+            const productos = parseJSONB(factura.producto);
+            const fechas = parseJSONB(factura.fecha);
+            const proveedores = parseJSONB(factura.proveedor);
+
+            let html = `
+                <div style="border:1px solid #e9ecef;border-radius:10px;overflow:hidden;">
+                    <table style="width:100%;border-collapse:collapse;font-size:0.88rem;">
+                        <thead>
+                            <tr style="background:#f8fafc;">
+                                <th style="padding:0.75rem 1rem;text-align:left;border-bottom:1px solid #e9ecef;color:#6c757d;font-size:0.75rem;text-transform:uppercase;letter-spacing:.04em;">Producto</th>
+                                <th style="padding:0.75rem 1rem;text-align:left;border-bottom:1px solid #e9ecef;color:#6c757d;font-size:0.75rem;text-transform:uppercase;letter-spacing:.04em;">Proveedor</th>
+                                <th style="padding:0.75rem 1rem;text-align:left;border-bottom:1px solid #e9ecef;color:#6c757d;font-size:0.75rem;text-transform:uppercase;letter-spacing:.04em;">Fecha</th>
+                            </tr>
+                        </thead>
+                        <tbody>`;
+
+            productos.forEach((p, i) => {
+                const prov = proveedores[i] ?? '-';
+                const fec = fechas[i] ?? '-';
+                html += `
+                    <tr>
+                        <td style="padding:0.75rem 1rem;border-bottom:1px solid #f1f3f5;color:#2c3e50;font-weight:500;">${escapeHtml(p)}</td>
+                        <td style="padding:0.75rem 1rem;border-bottom:1px solid #f1f3f5;color:#495057;">${escapeHtml(prov)}</td>
+                        <td style="padding:0.75rem 1rem;border-bottom:1px solid #f1f3f5;color:#495057;">${escapeHtml(fec)}</td>
+                    </tr>`;
+            });
+
+            html += `
+                        </tbody>
+                    </table>
+                </div>`;
+
+            detalleLoteContenido.innerHTML = html;
+            modalLote.classList.add('show');
+            document.body.style.overflow = 'hidden';
+        } catch (error) {
+            console.error('Error cargando lote:', error);
+            mostrarError('Error al cargar lote de la factura');
+        }
+    };
+
+    function cerrarModalLote() {
+        modalLote.classList.remove('show');
+        document.body.style.overflow = '';
+    }
+
+    if (btnCerrarLote) btnCerrarLote.addEventListener('click', cerrarModalLote);
+    if (btnCerrarModalLote) btnCerrarModalLote.addEventListener('click', cerrarModalLote);
+    if (modalLote) modalLote.addEventListener('click', (e) => { if (e.target === modalLote) cerrarModalLote(); });
 
     // ===== MODAL VER FACTURA =====
     const modalVerFactura = document.getElementById('modalVerFactura');
@@ -1285,7 +1381,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             printContainer.innerHTML = `
                 <div style="text-align:center;margin-bottom:12px;border-bottom:3px solid #2c3e50;padding-bottom:12px;">
-                    <div style="font-size:20px;font-weight:800;letter-spacing:2px;">🐔 POLLERO</div>
+                    <div style="font-size:20px;font-weight:800;letter-spacing:2px;">ðŸ” POLLERO</div>
                     <div style="font-size:9px;color:#666;text-transform:uppercase;letter-spacing:1px;">Sistema de Inventario y Producción</div>
                     <div style="font-size:9px;color:#666;">FACTURA DE VENTA</div>
                 </div>
