@@ -205,7 +205,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const { data, error } = await window.supabaseClient
                 .from('pedidos')
-                .select('id, created_at, producto, peso, bultos, fecha_pedido, cliente, precio_producto, totales_pedido')
+                .select('id, created_at, producto, peso, bultos, fecha_pedido, cliente, precio_producto, totales_pedido, estado')
+                .or('estado.is.null,estado.neq.despachado')
                 .order('created_at', { ascending: false });
 
             if (error) throw error;
@@ -217,7 +218,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // Llenar selector de pedidos en el modal de factura (solo mostrar, sin influir en el form)
-            pedidosCache = data || [];
+            pedidosCache = (data || []).filter(p => (p.estado || 'pendiente') !== 'despachado');
             if (selectPedido) {
                 selectPedido.innerHTML = '<option value="">Seleccione un pedido</option>';
                 pedidosCache.forEach(p => {
@@ -248,37 +249,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            let html = `<table class="table-wrap" style="min-width:auto;">
-                <thead><tr>
-                    <th>Fecha Pedido</th>
-                    <th>Cliente</th>
-                    <th>Producto</th>
-                    <th style="text-align:center">Peso (KG)</th>
-                    <th style="text-align:center">Bultos</th>
-                    <th style="text-align:center">Precio</th>
-                    <th style="text-align:right">Total</th>
-                    <th style="text-align:center">Acciones</th>
-                </tr></thead>
-                <tbody>`;
-            (data || []).forEach(p => {
-                // Los valores JSONB de Supabase ya vienen parseados como objetos/arrays JS
-                const productosRaw = p.producto;
-                const pesosRaw = p.peso;
-                const bultosRaw = p.bultos;
-                const clientesRaw = p.cliente;
-                const preciosRaw = p.precio_producto;
-                const totalesRaw = p.totales_pedido;
-
-                const productos = parseJSONB(productosRaw);
-                const pesos = parseJSONB(pesosRaw);
-                const bultosArr = parseJSONB(bultosRaw);
-                const clientesArr = parseJSONB(clientesRaw);
-                const preciosArr = parseJSONB(preciosRaw);
-                const totales = (totalesRaw && typeof totalesRaw === 'object' && !Array.isArray(totalesRaw)) ? totalesRaw : (parseJSONB(totalesRaw) || {});
-                const totalPedido = parseFloat(totales.total || totales.total_pedido || 0);
+            let html = '';
+            (data || []).forEach((p, idxPedido) => {
                 const fechaPedido = p.fecha_pedido || (p.created_at ? new Date(p.created_at).toLocaleDateString('es-CO') : '-');
+
+                // Cliente (puede ser objeto/array/string)
                 let clienteNom = '-';
-                const cRaw = clientesRaw ?? p.cliente;
+                const cRaw = p.cliente;
                 if (cRaw && typeof cRaw === 'object' && !Array.isArray(cRaw)) {
                     clienteNom = cRaw.nombre || cRaw.cliente || Object.values(cRaw).join(', ') || '-';
                 } else if (Array.isArray(cRaw) && cRaw.length > 0) {
@@ -292,39 +269,102 @@ document.addEventListener('DOMContentLoaded', async () => {
                     } catch { clienteNom = cRaw; }
                 }
 
-                // Mostrar productos (array o objeto con claves = nombres)
-                let productoNom = '-';
-                const pRaw = productosRaw ?? p.producto;
-                if (Array.isArray(pRaw) && pRaw.length > 0) {
-                    productoNom = pRaw.map(x => (x && typeof x === 'object' ? (x.nombre || x.producto || Object.values(x).join(' ')) : x)).join(', ');
-                } else if (pRaw && typeof pRaw === 'object' && !Array.isArray(pRaw)) {
-                    productoNom = Object.keys(pRaw).join(', ') || '-';
-                } else if (typeof pRaw === 'string' && pRaw.trim()) {
-                    try {
-                        const parsed = JSON.parse(pRaw);
-                        if (Array.isArray(parsed)) productoNom = parsed.join(', ');
-                        else if (parsed && typeof parsed === 'object') productoNom = Object.keys(parsed).join(', ');
-                        else productoNom = pRaw;
-                    } catch { productoNom = pRaw; }
-                }
-                const pesoVal = jsonbSuma(pesosRaw ?? pesos);
-                const bultosVal = jsonbSuma(bultosRaw ?? bultosArr);
-                const precioVal = jsonbSuma(preciosRaw ?? preciosArr);
+                // Normalizar a mapa clave->valor para iterar por clave
+                const toMap = (val) => {
+                    if (val == null) return {};
+                    if (typeof val === 'string') { try { val = JSON.parse(val); } catch { return {}; } }
+                    if (Array.isArray(val)) {
+                        const out = {};
+                        val.forEach((v, i) => {
+                            if (v && typeof v === 'object') {
+                                const k = v.nombre || v.producto || Object.keys(v)[0] || String(i);
+                                const num = parseFloat(v.valor ?? v.peso ?? v.bultos ?? v.precio ?? Object.values(v).find(x => typeof x === 'number') ?? 0) || 0;
+                                out[k] = num;
+                            } else {
+                                out[String(i)] = parseFloat(v) || 0;
+                            }
+                        });
+                        return out;
+                    }
+                    if (typeof val === 'object') return val;
+                    return {};
+                };
 
-                html += `<tr>
-                    <td>${escapeHtml(fechaPedido)}</td>
-                    <td>${escapeHtml(clienteNom)}</td>
-                    <td>${escapeHtml(productoNom)}</td>
-                    <td class="text-center">${pesoVal.toFixed(2)}</td>
-                    <td class="text-center">${bultosVal.toFixed(2)}</td>
-                    <td class="text-center">${formatearMonedaCOP(precioVal)}</td>
-                    <td style="text-align:right" class="text-mono text-primary">${formatearMonedaCOP(totalPedido)}</td>
-                    <td style="text-align:center">
-                        <button class="btn btn-danger btn-sm" onclick="eliminarPedido('${p.id}')">Eliminar</button>
-                    </td>
-                </tr>`;
+                const productosMap = toMap(p.producto);
+                const pesosMap = toMap(p.peso);
+                const bultosMap = toMap(p.bultos);
+                const preciosMap = toMap(p.precio_producto);
+
+                const claves = Object.keys(productosMap);
+                let filas = [];
+                if (claves.length > 0) {
+                    const valoresSonNombres = claves.every(k => typeof productosMap[k] === 'string' || isNaN(parseFloat(productosMap[k])));
+                    if (valoresSonNombres) {
+                        claves.forEach((k, idx) => {
+                            const nombreProd = String(productosMap[k] ?? k);
+                            const peso = parseFloat(pesosMap[k] ?? Object.values(pesosMap)[idx] ?? 0) || 0;
+                            const bultos = parseFloat(bultosMap[k] ?? Object.values(bultosMap)[idx] ?? 0) || 0;
+                            const precio = parseFloat(preciosMap[k] ?? Object.values(preciosMap)[idx] ?? 0) || 0;
+                            filas.push({ producto: nombreProd, peso, bultos, precio });
+                        });
+                    } else {
+                        claves.forEach((k, idx) => {
+                            const peso = parseFloat(pesosMap[k] ?? Object.values(pesosMap)[idx] ?? 0) || 0;
+                            const bultos = parseFloat(bultosMap[k] ?? Object.values(bultosMap)[idx] ?? 0) || 0;
+                            const precio = parseFloat(preciosMap[k] ?? Object.values(preciosMap)[idx] ?? 0) || 0;
+                            filas.push({ producto: k, peso, bultos, precio });
+                        });
+                    }
+                } else {
+                    const pesoVal = jsonbSuma(p.peso);
+                    const bultosVal = jsonbSuma(p.bultos);
+                    const precioVal = jsonbSuma(p.precio_producto);
+                    filas.push({ producto: '-', peso: pesoVal, bultos: bultosVal, precio: precioVal });
+                }
+
+                const totalPedido = filas.reduce((s, f) => s + ((parseFloat(f.peso) || 0) * (parseFloat(f.precio) || 0)), 0);
+                const numeroPedido = p.id ?? (idxPedido + 1);
+
+                html += `
+                <div style="border:1px solid #e9ecef;border-radius:10px;margin-bottom:1rem;overflow:hidden;background:#fff;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding:0.75rem 1rem;background:#f8fafc;border-bottom:1px solid #e9ecef;gap:1rem;flex-wrap:wrap;">
+                        <div style="font-weight:700;color:#2c3e50;">Pedido #${escapeHtml(String(numeroPedido))}</div>
+                        <div style="font-size:0.82rem;color:#6c757d;">${escapeHtml(fechaPedido)} · ${escapeHtml(clienteNom)}</div>
+                        <div style="margin-left:auto;">
+                            <button class="btn btn-danger btn-sm" onclick="eliminarPedido('${p.id}')">Eliminar</button>
+                        </div>
+                    </div>
+                    <div class="table-wrap" style="margin:0;">
+                        <table class="table-wrap" style="min-width:auto;width:100%;">
+                            <thead><tr>
+                                <th>Producto</th>
+                                <th style="text-align:center">Peso (KG)</th>
+                                <th style="text-align:center">Bultos</th>
+                                <th style="text-align:center">Precio</th>
+                                <th style="text-align:right">Subtotal</th>
+                            </tr></thead>
+                            <tbody>`;
+
+                filas.forEach((fItem) => {
+                    const subtotal = (parseFloat(fItem.peso) || 0) * (parseFloat(fItem.precio) || 0);
+                    html += `<tr>
+                        <td>${escapeHtml(fItem.producto)}</td>
+                        <td class="text-center">${(parseFloat(fItem.peso) || 0).toFixed(2)}</td>
+                        <td class="text-center">${(parseFloat(fItem.bultos) || 0).toFixed(2)}</td>
+                        <td class="text-center">${formatearMonedaCOP(parseFloat(fItem.precio) || 0)}</td>
+                        <td style="text-align:right" class="text-mono text-primary">${formatearMonedaCOP(subtotal)}</td>
+                    </tr>`;
+                });
+
+                html += `
+                            </tbody>
+                        </table>
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;padding:0.75rem 1rem;border-top:1px solid #e9ecef;background:#fafafa;">
+                        <div style="font-weight:700;color:#2c3e50;">Total: <span class="text-mono text-primary">${formatearMonedaCOP(totalPedido)}</span></div>
+                    </div>
+                </div>`;
             });
-            html += `</tbody></table>`;
             listaPedidos.innerHTML = html;
         } catch (error) {
             console.error('Error cargando pedidos:', error);
@@ -880,7 +920,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Obtener datos de la factura antes de eliminar para devolver el stock
             const { data: factura, error: getError } = await window.supabaseClient
                 .from('facturas')
-                .select('proveedor, fecha, producto, cantidad, bultos')
+                .select('proveedor, fecha, producto, cantidad, bultos, id_pedido')
                 .eq('id', id)
                 .single();
 
@@ -903,10 +943,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                 for (let i = 0; i < productos.length; i++) {
                     await devolverInventario(proveedores[i], fechas[i], productos[i], cantidades[i], bultosArr[i]);
                 }
+
+                // Si la factura estaba ligada a un pedido, marcarlo como pendiente
+                if (factura.id_pedido) {
+                    const { error: pedidoError } = await window.supabaseClient
+                        .from('pedidos')
+                        .update({ estado: 'pendiente', id_factura: null })
+                        .eq('id', factura.id_pedido);
+                    if (pedidoError) throw pedidoError;
+                }
             }
 
             mostrarExito('Factura eliminada y stock devuelto al inventario');
             await cargarFacturas();
+            await cargarPedidos();
         } catch (error) {
             console.error('Error eliminando factura:', error);
             mostrarError('Error al eliminar factura');
@@ -969,15 +1019,28 @@ document.addEventListener('DOMContentLoaded', async () => {
             // Restar del inventario real por cada par proveedor/fecha de cada item
             await descontarInventario(items);
 
-            const { error } = await window.registrarFactura({
+            const { data: facturaInsertada, error } = await window.registrarFactura({
                 cliente, fecha: fechaArr, proveedor: proveedorArr,
                 producto: productoArr,
                 precio: precioArr,
                 cantidad: cantidadArr,
                 bultos: bultosArr,
-                total
+                total,
+                id_pedido: (pedidoSeleccionado && pedidoSeleccionado.id) ? pedidoSeleccionado.id : null
             });
             if (error) throw error;
+
+            // Marcar pedido como despachado y guardar id_factura si la factura se emitió desde un pedido
+            if (pedidoSeleccionado && pedidoSeleccionado.id) {
+                const facturaId = facturaInsertada && facturaInsertada[0] ? facturaInsertada[0].id : null;
+                const updatePedido = { estado: 'despachado' };
+                if (facturaId) updatePedido.id_factura = facturaId;
+                const { error: pedidoError } = await window.supabaseClient
+                    .from('pedidos')
+                    .update(updatePedido)
+                    .eq('id', pedidoSeleccionado.id);
+                if (pedidoError) throw pedidoError;
+            }
 
             // Actualizar precios de venta en kardex por cada producto
             for (const item of items) {
@@ -1009,6 +1072,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
+            // Marcar pedido como despachado si la factura se emitió desde un pedido
+            if (pedidoSeleccionado && pedidoSeleccionado.id) {
+                const { error: pedidoError } = await window.supabaseClient
+                    .from('pedidos')
+                    .update({ estado: 'despachado' })
+                    .eq('id', pedidoSeleccionado.id);
+                if (pedidoError) throw pedidoError;
+            }
+
             mostrarExito('Factura emitida correctamente');
             cerrarModal();
             items = [];
@@ -1016,6 +1088,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const est = document.getElementById('pedidoEstadoFactura'); if (est) { est.style.display = 'none'; est.textContent = ''; }
             if (selectPedido) selectPedido.value = '';
             await cargarFacturas();
+            await cargarPedidos();
         } catch (error) {
             console.error('Error emitiendo factura:', error);
             mostrarError(error.message || 'Error al emitir factura');
