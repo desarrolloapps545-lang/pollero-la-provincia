@@ -380,20 +380,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         ventasProductoVacio.style.display = 'none';
 
         try {
-            let query = window.supabaseClient
+            // fecha/proveedor en facturas ahora son JSONB (arrays por item)
+            const { data, error } = await window.supabaseClient
                 .from('facturas')
-                .select('fecha, producto, precio, cantidad, bultos, total, proveedor')
-                .eq('fecha', fecha)
+                .select('fecha, producto, precio, cantidad, bultos, total, proveedor, created_at')
                 .order('created_at', { ascending: false });
 
-            if (proveedor) {
-                query = query.eq('proveedor', proveedor);
-            }
-
-            const { data, error } = await query;
             if (error) throw error;
 
-            if (!data || data.length === 0) {
+            const filtradas = (data || []).filter(f => {
+                const fechas = Array.isArray(f.fecha) ? f.fecha : (f.fecha ? [f.fecha] : []);
+                const proveedores = Array.isArray(f.proveedor) ? f.proveedor : (f.proveedor ? [f.proveedor] : []);
+                const matchFecha = !fecha || fechas.includes(fecha);
+                const matchProv = !proveedor || proveedores.includes(proveedor);
+                return matchFecha && matchProv;
+            });
+
+            if (!filtradas || filtradas.length === 0) {
                 tbodyVentasDia.innerHTML = '';
                 tbodyVentasProducto.innerHTML = '';
                 ventasDiaVacio.style.display = 'block';
@@ -401,7 +404,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            procesarVentas(data);
+            procesarVentas(filtradas, fecha);
         } catch (error) {
             console.error('Error cargando ventas:', error);
             tbodyVentasDia.innerHTML = `<tr><td colspan="4" style="text-align: center; padding: 2rem; color: var(--danger);">Error: ${error.message}</td></tr>`;
@@ -411,25 +414,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function obtenerTotalIngresos(fecha, proveedor) {
         try {
-            let query = window.supabaseClient
+            const { data, error } = await window.supabaseClient
                 .from('facturas')
-                .select('total')
-                .eq('fecha', fecha);
-            if (proveedor) query = query.eq('proveedor', proveedor);
-            const { data, error } = await query;
+                .select('total, fecha, proveedor');
             if (error) return 0;
-            return data?.reduce((acc, cur) => acc + (parseFloat(cur.total) || 0), 0) || 0;
+            return (data || []).reduce((acc, cur) => {
+                const fechas = Array.isArray(cur.fecha) ? cur.fecha : (cur.fecha ? [cur.fecha] : []);
+                const proveedores = Array.isArray(cur.proveedor) ? cur.proveedor : (cur.proveedor ? [cur.proveedor] : []);
+                const matchFecha = !fecha || fechas.includes(fecha);
+                const matchProv = !proveedor || proveedores.includes(proveedor);
+                if (!matchFecha || !matchProv) return acc;
+                return acc + (parseFloat(cur.total) || 0);
+            }, 0);
         } catch {
             return 0;
         }
     }
 
-    function procesarVentas(facturas) {
+    function procesarVentas(facturas, fechaFiltro) {
         const porFecha = {};
         const porProducto = {};
 
         facturas.forEach(factura => {
-            const fecha = factura.fecha;
+            const fechasArr = Array.isArray(factura.fecha) ? factura.fecha : (factura.fecha ? [factura.fecha] : []);
+            const fecha = fechaFiltro || fechasArr[0] || '-';
             const productos = parseJSON(factura.producto);
             const precios = parseJSON(factura.precio);
             const cantidades = parseJSON(factura.cantidad);
