@@ -38,6 +38,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Formulario gastos fijos
     const formGasto = document.getElementById('formGasto');
+    const btnGuardarGastos = formGasto ? formGasto.querySelector('button[type="submit"]') : null;
     const gastoMarinado = document.getElementById('gastoMarinado');
     const gastoNomina = document.getElementById('gastoNomina');
     const gastoArriendo = document.getElementById('gastoArriendo');
@@ -46,6 +47,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     const gastoSalmuera = document.getElementById('gastoSalmuera');
     const gastoSacos = document.getElementById('gastoSacos');
     const gastoCompraPollo = document.getElementById('gastoCompraPollo');
+
+    let gastosYaRegistrados = false;
+    function setGuardarGastosBloqueado(bloqueado, motivo = '') {
+        gastosYaRegistrados = !!bloqueado;
+        if (!btnGuardarGastos) return;
+        btnGuardarGastos.disabled = !!bloqueado;
+        if (bloqueado) {
+            btnGuardarGastos.setAttribute('disabled', 'disabled');
+            btnGuardarGastos.setAttribute('aria-disabled', 'true');
+            btnGuardarGastos.style.pointerEvents = 'none';
+        } else {
+            btnGuardarGastos.removeAttribute('disabled');
+            btnGuardarGastos.setAttribute('aria-disabled', 'false');
+            btnGuardarGastos.style.pointerEvents = '';
+        }
+        btnGuardarGastos.title = motivo || '';
+        btnGuardarGastos.style.opacity = bloqueado ? '0.6' : '';
+        btnGuardarGastos.style.cursor = bloqueado ? 'not-allowed' : '';
+    }
 
     // Gastos
     const tbodyGastos = document.getElementById('tbodyGastos');
@@ -152,6 +172,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     formGasto.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (gastosYaRegistrados || (btnGuardarGastos && btnGuardarGastos.disabled)) {
+            mostrarError('Ya existen gastos registrados para esta fecha/proveedor');
+            return;
+        }
 
         const fecha = finFecha.value;
 
@@ -253,6 +277,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        setGuardarGastosBloqueado(false);
         // Cargar gastos
         await cargarGastos(fecha, proveedor);
 
@@ -274,6 +299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function cargarGastos(fecha, proveedor) {
         tbodyGastos.innerHTML = '<tr><td colspan="12" style="text-align: center; padding: 2rem;">Cargando...</td></tr>';
         gastosVacio.style.display = 'none';
+        setGuardarGastosBloqueado(false);
 
         try {
             let query = window.supabaseClient
@@ -292,8 +318,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!data || data.length === 0) {
                 tbodyGastos.innerHTML = '';
                 gastosVacio.style.display = 'block';
+                setGuardarGastosBloqueado(false);
                 return;
             }
+
+            // Si ya hay gastos registrados para el día/proveedor consultado, bloquear guardado
+            setGuardarGastosBloqueado(true, 'Ya existen gastos registrados para esta fecha/proveedor');
 
             renderGastos(data);
         } catch (error) {
@@ -404,7 +434,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            procesarVentas(filtradas, fecha);
+            procesarVentas(filtradas, fecha, proveedor);
         } catch (error) {
             console.error('Error cargando ventas:', error);
             tbodyVentasDia.innerHTML = `<tr><td colspan="4" style="text-align: center; padding: 2rem; color: var(--danger);">Error: ${error.message}</td></tr>`;
@@ -416,27 +446,50 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const { data, error } = await window.supabaseClient
                 .from('facturas')
-                .select('total, fecha, proveedor');
+                .select('fecha, proveedor, precio, cantidad, total');
             if (error) return 0;
             return (data || []).reduce((acc, cur) => {
                 const fechas = Array.isArray(cur.fecha) ? cur.fecha : (cur.fecha ? [cur.fecha] : []);
                 const proveedores = Array.isArray(cur.proveedor) ? cur.proveedor : (cur.proveedor ? [cur.proveedor] : []);
-                const matchFecha = !fecha || fechas.includes(fecha);
-                const matchProv = !proveedor || proveedores.includes(proveedor);
-                if (!matchFecha || !matchProv) return acc;
-                return acc + (parseFloat(cur.total) || 0);
+                const precios = parseJSON(cur.precio);
+                const cantidades = parseJSON(cur.cantidad);
+
+                // Sumar solo ítems que coinciden con fecha+proveedor seleccionados
+                let suma = 0;
+                const len = Math.max(fechas.length, proveedores.length, precios.length, cantidades.length, 1);
+                let matchedAny = false;
+                for (let i = 0; i < len; i++) {
+                    const f = fechas[i] ?? fechas[0];
+                    const p = proveedores[i] ?? proveedores[0];
+                    const matchFecha = !fecha || f === fecha;
+                    const matchProv = !proveedor || p === proveedor;
+                    if (matchFecha && matchProv) {
+                        matchedAny = true;
+                        const precioKg = parseFloat(precios[i]?.valor ?? precios[i] ?? 0);
+                        const cant = parseFloat(cantidades[i]?.valor ?? cantidades[i] ?? 0);
+                        suma += precioKg * cant;
+                    }
+                }
+                // Fallback para facturas antiguas sin arrays por item
+                if (!matchedAny && fechas.length <= 1 && proveedores.length <= 1) {
+                    const matchFecha = !fecha || (fechas[0] === fecha);
+                    const matchProv = !proveedor || (proveedores[0] === proveedor);
+                    if (matchFecha && matchProv) suma += parseFloat(cur.total) || 0;
+                }
+                return acc + suma;
             }, 0);
         } catch {
             return 0;
         }
     }
 
-    function procesarVentas(facturas, fechaFiltro) {
+    function procesarVentas(facturas, fechaFiltro, proveedorFiltro) {
         const porFecha = {};
         const porProducto = {};
 
         facturas.forEach(factura => {
             const fechasArr = Array.isArray(factura.fecha) ? factura.fecha : (factura.fecha ? [factura.fecha] : []);
+            const proveedoresArr = Array.isArray(factura.proveedor) ? factura.proveedor : (factura.proveedor ? [factura.proveedor] : []);
             const fecha = fechaFiltro || fechasArr[0] || '-';
             const productos = parseJSON(factura.producto);
             const precios = parseJSON(factura.precio);
@@ -446,16 +499,23 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!porFecha[fecha]) {
                 porFecha[fecha] = { facturas: 0, kg: 0, total: 0 };
             }
-            porFecha[fecha].facturas++;
-            porFecha[fecha].total += parseFloat(factura.total);
 
+            let facturaContada = false;
             productos.forEach((prod, idx) => {
+                const fItem = fechasArr[idx] ?? fechasArr[0];
+                const pItem = proveedoresArr[idx] ?? proveedoresArr[0];
+                const matchFecha = !fechaFiltro || fItem === fechaFiltro;
+                const matchProv = !proveedorFiltro || pItem === proveedorFiltro;
+                if (!matchFecha || !matchProv) return;
+
                 const precioKg = parseFloat(precios[idx]?.valor ?? precios[idx] ?? 0);
                 const cant = parseFloat(cantidades[idx]?.valor ?? cantidades[idx] ?? 0);
                 const bult = parseInt(bultos[idx]?.valor ?? bultos[idx] ?? 0);
                 const subtotal = precioKg * cant;
 
+                if (!facturaContada) { porFecha[fecha].facturas++; facturaContada = true; }
                 porFecha[fecha].kg += cant;
+                porFecha[fecha].total += subtotal;
 
                 if (!porProducto[prod]) {
                     porProducto[prod] = { kg: 0, cantidad: 0, bultos: 0, total: 0, precioKg: 0 };
@@ -464,7 +524,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 porProducto[prod].cantidad += cant;
                 porProducto[prod].bultos += bult;
                 porProducto[prod].total += subtotal;
-                // Guardar el último precio por kg registrado para el producto
                 if (precioKg > 0) porProducto[prod].precioKg = precioKg;
             });
         });
